@@ -1,0 +1,106 @@
+name: BridgedAI reusable release gate
+
+on:
+  workflow_call:
+    inputs:
+      enable-harden-runner:
+        description: 'Run step-security/harden-runner before other steps.'
+        type: boolean
+        required: false
+        default: false
+      api-url:
+        type: string
+        required: true
+      tenant:
+        type: string
+        required: true
+      audience:
+        type: string
+        required: true
+      policy:
+        type: string
+        required: true
+      artifact-digest:
+        type: string
+        required: true
+      gate-mode:
+        description: 'observe | warn | enforce'
+        type: string
+        required: false
+        default: enforce
+    outputs:
+      decision:
+        description: 'Policy decision'
+        value: ${{ jobs.gate.outputs.decision }}
+      score:
+        description: 'Policy score'
+        value: ${{ jobs.gate.outputs.score }}
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      decision: ${{ steps.eval.outputs.decision }}
+      score: ${{ steps.eval.outputs.score }}
+    steps:
+      - name: Harden Runner (optional)
+        if: ${{ inputs.enable-harden-runner }}
+        uses: step-security/harden-runner@ab7a9404c0f3da075243ca237b5fac12c98deaa5 # v2
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Auth
+        id: auth
+        uses: bridgedai-devsecops/auth-action@v1.0.0
+        with:
+          api-url: ${{ inputs.api-url }}
+          tenant: ${{ inputs.tenant }}
+          audience: ${{ inputs.audience }}
+          mode: production
+
+      - name: Collect context
+        uses: bridgedai-devsecops/collect-context-action@v1.0.0
+        with:
+          include-event-payload: 'false'
+
+      - name: Upload evidence (placeholder dir)
+        uses: bridgedai-devsecops/upload-evidence-action@v1.0.0
+        with:
+          api-url: ${{ inputs.api-url }}
+          access-token: ${{ steps.auth.outputs.access-token }}
+          tenant: ${{ inputs.tenant }}
+          evidence-dir: ./
+          artifact-digest: ${{ inputs.artifact-digest }}
+          mode: production
+
+      - name: Evaluate policy
+        id: eval
+        uses: bridgedai-devsecops/evaluate-policy-action@v1.0.0
+        with:
+          api-url: ${{ inputs.api-url }}
+          access-token: ${{ steps.auth.outputs.access-token }}
+          tenant: ${{ inputs.tenant }}
+          artifact-digest: ${{ inputs.artifact-digest }}
+          policy: ${{ inputs.policy }}
+          mode: production
+
+      - name: Enforce release gate
+        uses: bridgedai-devsecops/release-gate-action@v1.0.0
+        with:
+          decision: ${{ steps.eval.outputs.decision }}
+          score: ${{ steps.eval.outputs.score }}
+          reason: ${{ steps.eval.outputs.reason }}
+          mode: ${{ inputs.gate-mode }}
+          minimum-score: '80'
+          fail-on-warn: 'false'
+          output-summary: 'true'
+          trust-graph-url: ${{ steps.eval.outputs.trust-graph-url }}
+          policy-result-file: ${{ steps.eval.outputs.policy-result-file }}
+

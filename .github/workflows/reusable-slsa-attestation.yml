@@ -1,0 +1,54 @@
+name: BridgedAI reusable SLSA attestation (create-only)
+
+on:
+  workflow_call:
+    inputs:
+      enable-harden-runner:
+        type: boolean
+        required: false
+        default: false
+      subject-name:
+        type: string
+        required: true
+      subject-digest:
+        type: string
+        required: true
+      predicate-file:
+        type: string
+        required: true
+      predicate-type:
+        type: string
+        required: true
+        default: https://slsa.dev/provenance/v1
+      attestation-file:
+        type: string
+        required: true
+        default: .bridgedai/attestation.json
+
+permissions:
+  contents: read
+
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner (optional)
+        if: ${{ inputs.enable-harden-runner }}
+        uses: step-security/harden-runner@ab7a9404c0f3da075243ca237b5fac12c98deaa5 # v2
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: bridgedai-devsecops/attest-action@v1.0.0
+        with:
+          subject-name: ${{ inputs.subject-name }}
+          subject-digest: ${{ inputs.subject-digest }}
+          predicate-type: ${{ inputs.predicate-type }}
+          predicate-file: ${{ inputs.predicate-file }}
+          attestation-file: ${{ inputs.attestation-file }}
+          mode: create-only
+          signer: cosign
+          upload-to-rekor: 'false'
+          verify-rekor: 'false'
+

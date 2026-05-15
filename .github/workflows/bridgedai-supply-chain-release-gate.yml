@@ -1,0 +1,191 @@
+# Reusable: BridgedAI supply chain evidence + signed/verified Cosign (optional) + ingest + release gate.
+# Recommended flow: setup → auth → context → subject → resolve build → SBOM → attestation → optional cosign → upload-evidence → release gate.
+# Public CI APIs: POST /v1/builds/resolve, POST /v1/ingest/sbom|attestation|evidence, POST /v1/enforcement/release-gate/evaluate. No collectors/webhooks from actions.
+# Callers pushing to GHCR may add `permissions: packages: write` on the calling workflow if required.
+
+name: bridgedai-supply-chain-release-gate
+
+on:
+  workflow_call:
+    secrets:
+      BRIDGED_API_KEY:
+        required: true
+    inputs:
+      bridged-api-base:
+        type: string
+        required: true
+      bridged-org-id:
+        type: string
+        required: true
+      artifact-path:
+        type: string
+        required: false
+        default: ''
+      image-ref:
+        type: string
+        required: false
+        default: ''
+      environment:
+        type: string
+        required: false
+        default: ''
+      policy-id:
+        type: string
+        required: false
+        default: ''
+      generate-sbom:
+        type: boolean
+        required: false
+        default: true
+      generate-attestation:
+        type: boolean
+        required: false
+        default: true
+      sign-artifact:
+        type: boolean
+        required: false
+        default: false
+      verify-signature:
+        type: boolean
+        required: false
+        default: false
+      fail-on-warn:
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require artifact-path or image-ref (not both)
+        run: |
+          a="${{ inputs.artifact-path }}"
+          i="${{ inputs.image-ref }}"
+          if [ -z "$a" ] && [ -z "$i" ]; then echo "Provide artifact-path or image-ref"; exit 1; fi
+          if [ -n "$a" ] && [ -n "$i" ]; then echo "Provide only one of artifact-path or image-ref"; exit 1; fi
+        shell: bash
+
+      - uses: ./repos/setup-action
+        with:
+          api-base: ${{ inputs.bridged-api-base }}
+          api-key: ${{ secrets.BRIDGED_API_KEY }}
+          org-id: ${{ inputs.bridged-org-id }}
+
+      - uses: ./repos/auth-action
+        with:
+          api-base: ${{ inputs.bridged-api-base }}
+          api-key: ${{ secrets.BRIDGED_API_KEY }}
+          org-id: ${{ inputs.bridged-org-id }}
+          verify-credentials: 'false'
+
+      - id: ctx
+        uses: ./repos/collect-context-action
+        with:
+          environment: ${{ inputs.environment }}
+
+      - id: subject
+        uses: ./repos/subject-action
+        with:
+          artifact-path: ${{ inputs.artifact-path }}
+          image-ref: ${{ inputs.image-ref }}
+
+      - id: resolve
+        if: ${{ inputs.generate-sbom || inputs.generate-attestation || inputs.sign-artifact }}
+        uses: ./repos/resolve-build-action
+        with:
+          api-base: ${{ inputs.bridged-api-base }}
+          api-key: ${{ secrets.BRIDGED_API_KEY }}
+          org-id: ${{ inputs.bridged-org-id }}
+          repo-full-name: ${{ github.repository }}
+          workflow-run-id: ${{ github.run_id }}
+          commit-sha: ${{ github.sha }}
+          branch: ${{ github.ref_name }}
+
+      - id: sbom
+        if: ${{ inputs.generate-sbom }}
+        uses: ./repos/sbom-action
+        with:
+          artifact-path: ${{ inputs.artifact-path != '' && inputs.artifact-path || inputs.image-ref }}
+          output-path: bridgedai/sbom.json
+          format: cyclonedx-json
+          generator: syft
+          install-syft: 'true'
+
+      - id: attest
+        if: ${{ inputs.generate-attestation }}
+        uses: ./repos/attest-action
+        with:
+          artifact-name: ${{ steps.subject.outputs.artifact-name }}
+          artifact-digest: ${{ steps.subject.outputs.artifact-digest }}
+          output-path: bridgedai/attestation.json
+          mode: generate-basic-slsa
+
+      - id: cosign-sign
+        if: ${{ inputs.sign-artifact }}
+        uses: ./repos/cosign-action
+        with:
+          mode: ${{ inputs.image-ref != '' && 'container-image' || 'file-blob' }}
+          image-ref: ${{ inputs.image-ref }}
+          artifact-path: ${{ inputs.artifact-path }}
+          keyless: 'true'
+          upload-to-rekor: 'true'
+          signature-path: bridgedai/cosign.sig
+          certificate-path: bridgedai/cosign.crt
+          bundle-path: bridgedai/cosign.bundle.json
+
+      - id: cosign-verify-blob
+        if: ${{ inputs.verify-signature && inputs.sign-artifact && inputs.artifact-path != '' }}
+        uses: ./repos/cosign-action
+        with:
+          mode: verify-only
+          artifact-path: ${{ inputs.artifact-path }}
+          bundle-path: bridgedai/cosign.bundle.json
+          signature-path: bridgedai/cosign.sig
+          certificate-path: bridgedai/cosign.crt
+          offline: 'true'
+          require-rekor: 'false'
+
+      - id: cosign-verify-image
+        if: ${{ inputs.verify-signature && inputs.sign-artifact && inputs.image-ref != '' }}
+        uses: ./repos/cosign-action
+        with:
+          mode: verify-only
+          image-ref: ${{ inputs.image-ref }}
+          offline: 'false'
+          require-rekor: 'false'
+
+      - if: ${{ inputs.generate-sbom || inputs.generate-attestation || inputs.sign-artifact }}
+        uses: ./repos/upload-evidence-action
+        with:
+          api-base: ${{ inputs.bridged-api-base }}
+          api-key: ${{ secrets.BRIDGED_API_KEY }}
+          org-id: ${{ inputs.bridged-org-id }}
+          build-id: ${{ steps.resolve.outputs.build-id }}
+          repo-full-name: ${{ steps.ctx.outputs.repo-full-name }}
+          workflow-run-id: ${{ github.run_id }}
+          commit-sha: ${{ github.sha }}
+          branch: ${{ github.ref_name }}
+          artifact-name: ${{ steps.subject.outputs.artifact-name }}
+          artifact-digest: ${{ steps.subject.outputs.artifact-digest }}
+          sbom-path: ${{ inputs.generate-sbom && 'bridgedai/sbom.json' || '' }}
+          attestation-path: ${{ inputs.generate-attestation && 'bridgedai/attestation.json' || '' }}
+          signature-path: ${{ inputs.sign-artifact && 'bridgedai/cosign.sig' || '' }}
+          certificate-path: ${{ inputs.sign-artifact && 'bridgedai/cosign.crt' || '' }}
+          bundle-path: ${{ inputs.sign-artifact && 'bridgedai/cosign.bundle.json' || '' }}
+
+      - uses: ./repos/release-gate-action
+        with:
+          api-base: ${{ inputs.bridged-api-base }}
+          api-key: ${{ secrets.BRIDGED_API_KEY }}
+          org-id: ${{ inputs.bridged-org-id }}
+          artifact-digest: ${{ steps.subject.outputs.artifact-digest }}
+          environment: ${{ inputs.environment }}
+          policy-id: ${{ inputs.policy-id }}
+          fail-on-warn: ${{ inputs.fail-on-warn }}

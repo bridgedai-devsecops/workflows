@@ -1,0 +1,46 @@
+name: BridgedAI reusable deployment guard
+
+on:
+  workflow_call:
+    inputs:
+      enable-harden-runner:
+        type: boolean
+        required: false
+        default: false
+      deployed-artifact:
+        type: string
+        required: true
+      approved-artifact-digest:
+        type: string
+        required: true
+      environment:
+        type: string
+        required: false
+        default: production
+      mode:
+        type: string
+        required: false
+        default: enforce
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner (optional)
+        if: ${{ inputs.enable-harden-runner }}
+        uses: step-security/harden-runner@ab7a9404c0f3da075243ca237b5fac12c98deaa5 # v2
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: bridgedai-devsecops/deployment-guard-action@v1.0.0
+        with:
+          deployed-artifact: ${{ inputs.deployed-artifact }}
+          approved-artifact-digest: ${{ inputs.approved-artifact-digest }}
+          environment: ${{ inputs.environment }}
+          mode: ${{ inputs.mode }}
+

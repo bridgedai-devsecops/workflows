@@ -1,0 +1,98 @@
+name: BridgedAI reusable container release (demo composition)
+
+on:
+  workflow_call:
+    inputs:
+      enable-harden-runner:
+        type: boolean
+        required: false
+        default: false
+      image:
+        type: string
+        required: true
+      dockerfile:
+        type: string
+        required: false
+        default: Dockerfile
+      policy:
+        type: string
+        required: true
+      api-url:
+        type: string
+        required: true
+      tenant:
+        type: string
+        required: true
+      audience:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+  packages: write
+
+jobs:
+  build-scan-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner (optional)
+        if: ${{ inputs.enable-harden-runner }}
+        uses: step-security/harden-runner@ab7a9404c0f3da075243ca237b5fac12c98deaa5 # v2
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@988b5a0280414f521da01fcc63a27aeeb4b104db # v3.6.1
+
+      - name: Build image (local load)
+        uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6.9.0
+        with:
+          context: .
+          file: ${{ inputs.dockerfile }}
+          load: true
+          tags: bridgedai/demo:local
+
+      - uses: bridgedai-devsecops/subject-action@v1.0.0
+        id: subject
+        with:
+          subject: bridgedai/demo:local
+          subject-type: oci
+          mode: mock
+
+      - uses: bridgedai-devsecops/sbom-action@v1.0.0
+        with:
+          subject: ${{ inputs.image }}
+          subject-type: oci
+          format: cyclonedx-json
+          output-file: .bridgedai/sbom.json
+          mode: mock
+
+      - uses: bridgedai-devsecops/auth-action@v1.0.0
+        id: auth
+        with:
+          api-url: ${{ inputs.api-url }}
+          tenant: ${{ inputs.tenant }}
+          audience: ${{ inputs.audience }}
+          mode: mock
+
+      - uses: bridgedai-devsecops/evaluate-policy-action@v1.0.0
+        id: eval
+        with:
+          tenant: ${{ inputs.tenant }}
+          artifact-digest: ${{ steps.subject.outputs.subject-digest }}
+          policy: ${{ inputs.policy }}
+          mode: mock
+
+      - uses: bridgedai-devsecops/release-gate-action@v1.0.0
+        with:
+          decision: ${{ steps.eval.outputs.decision }}
+          score: ${{ steps.eval.outputs.score }}
+          reason: ${{ steps.eval.outputs.reason }}
+          mode: observe
+          minimum-score: '0'
+          fail-on-warn: 'false'
+          output-summary: 'true'
+
