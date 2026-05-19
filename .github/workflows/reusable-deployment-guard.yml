@@ -7,23 +7,42 @@ on:
         type: boolean
         required: false
         default: false
-      deployed-artifact:
+      api-url:
         type: string
         required: true
-      approved-artifact-digest:
+      tenant:
+        type: string
+        required: true
+      audience:
         type: string
         required: true
       environment:
         type: string
+        required: true
+      artifact-digest:
+        type: string
         required: false
-        default: production
-      mode:
+        default: ''
+      policy-id:
+        type: string
+        required: false
+        default: ''
+      gate-mode:
         type: string
         required: false
         default: enforce
+      deployed-artifact:
+        type: string
+        required: false
+        default: ''
+      approved-artifact-digest:
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   guard:
@@ -36,11 +55,26 @@ jobs:
           egress-policy: audit
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - uses: bridgedai-devsecops/auth-action@v1.0.0
+        id: auth
+        with:
+          api-url: ${{ inputs.api-url }}
+          tenant: ${{ inputs.tenant }}
+          audience: ${{ inputs.audience }}
+          mode: production
 
       - uses: bridgedai-devsecops/deployment-guard-action@v1.0.0
         with:
+          api-url: ${{ inputs.api-url }}
+          access-token: ${{ steps.auth.outputs.access-token }}
+          tenant: ${{ inputs.tenant }}
+          environment: ${{ inputs.environment }}
+          artifact-digest: ${{ inputs.artifact-digest }}
+          policy-id: ${{ inputs.policy-id }}
+          integration: production
+          gate-mode: ${{ inputs.gate-mode }}
           deployed-artifact: ${{ inputs.deployed-artifact }}
           approved-artifact-digest: ${{ inputs.approved-artifact-digest }}
-          environment: ${{ inputs.environment }}
-          mode: ${{ inputs.mode }}
-
