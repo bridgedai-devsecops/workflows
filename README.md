@@ -7,6 +7,8 @@ This repository provides **reusable GitHub Actions workflows** (`workflow_call`)
 - Explicit `permissions` on every workflow.
 - Third-party actions are pinned to full commit SHAs.
 - Optional StepSecurity hardening via `enable-harden-runner` (never required for BridgedAI correctness).
+- Reusable workflows use `actions/checkout` with `persist-credentials: false` when no git push is performed.
+- **`reusable-release-gate.yml`** chains OIDC auth → context collection → policy evaluation → gate enforcement. Evidence ingestion belongs in a **separate** caller workflow using **`upload-evidence-action`** with API-key secrets (see `docs/github-actions-marketplace-and-customers.md`, Part 3).
 
 ## Workflows
 
